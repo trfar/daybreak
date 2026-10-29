@@ -1,6 +1,5 @@
 #[cfg(feature = "ssr")]
 pub mod app;
-#[cfg(feature = "ssr")]
 pub mod env_parser;
 pub mod pages;
 pub mod server;
