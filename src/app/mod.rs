@@ -7,7 +7,7 @@ use leptos_router::{
 
 use crate::pages::{CorePage, SettingsPage};
 
-//Shell -> Wrapper for Entire Web Ui
+// Wrapper for Entire Web Ui
 pub fn shell(options: LeptosOptions) -> impl IntoView {
     view! {
         <!DOCTYPE html>
@@ -27,7 +27,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     }
 }
 
-// App -> Sets Common Components & Stylesheets
+// Sets Common Components & Stylesheets
 #[component]
 pub fn App() -> impl IntoView {
     // Provides context that manages stylesheets, titles, meta tags, etc.
