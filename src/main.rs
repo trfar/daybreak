@@ -1,4 +1,3 @@
-#[cfg(feature = "ssr")]
 #[tokio::main]
 async fn main() {
     use axum::Router;
@@ -21,11 +20,35 @@ async fn main() {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             ip_address TEXT NOT NULL,
-            mac_address TEXT NOT NULL
+            mac_address TEXT NOT NULL,
+            probe_port INTEGER NOT NULL DEFAULT 22,
+            last_up INTEGER NOT NULL DEFAULT 0,
+            last_state_change INTEGER NOT NULL DEFAULT 0,
+            last_wake INTEGER NOT NULL DEFAULT 0
         )",
         [],
     )
     .unwrap();
+
+    // Add New Columns To Existing Databases
+    for (col, def) in [
+        ("probe_port", "INTEGER NOT NULL DEFAULT 22"),
+        ("last_up", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_state_change", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_wake", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let have: i64 = rsql
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('machines') WHERE name = ?1",
+                [col],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if have == 0 {
+            rsql.execute(&format!("ALTER TABLE machines ADD COLUMN {col} {def}"), [])
+                .unwrap();
+        }
+    }
 
     // Wrapping Sqlite DB in Arc<Mutex> to Pass it Along Multiple Threads
     let db = Arc::new(Mutex::new(rsql));
@@ -36,6 +59,26 @@ async fn main() {
 
     // Generate the list of routes in your Leptos App
     let routes = generate_route_list(App);
+
+    // Wasm And Glue Are Rebuilt In Place At /pkg On Every Build.
+    // Force Revalidation So Browsers Never Hydrate Against A Stale Build
+    async fn revalidate(
+        req: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        let mut res = next.run(req).await;
+        if res
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .is_none()
+        {
+            res.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-cache"),
+            );
+        }
+        res
+    }
 
     // Register the Routes with Axum
     let app = Router::new()
@@ -51,7 +94,8 @@ async fn main() {
             },
         )
         .fallback(leptos_axum::file_and_error_handler(shell))
-        .with_state(leptos_options);
+        .with_state(leptos_options)
+        .layer(axum::middleware::from_fn(revalidate));
 
     // Running with Axum
     log!("Listening on http://{}", &addr);

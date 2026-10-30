@@ -7,7 +7,7 @@ use leptos_router::{
 
 use crate::pages::{CorePage, SettingsPage};
 
-// Wrapper for Entire Web Ui
+// Web Ui Wrapper
 pub fn shell(options: LeptosOptions) -> impl IntoView {
     view! {
         <!DOCTYPE html>
@@ -15,7 +15,6 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-                <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"/>
                 <AutoReload options=options.clone() />
                 <HydrationScripts options/>
                 <MetaTags/>
@@ -27,32 +26,70 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     }
 }
 
-// Sets Common Components & Stylesheets
+// App Frame With Sidebar And Routes
 #[component]
 pub fn App() -> impl IntoView {
-    // Provides context that manages stylesheets, titles, meta tags, etc.
     provide_meta_context();
+    let (open, set_open) = signal(false);
 
     view! {
-        // Injects StyleSheet
         <Stylesheet id="leptos" href="/pkg/daybreak.css"/>
-
-        // Document Title
         <Title text="DAYBREAK"/>
-
         <Router>
-            <main>
-                <nav>
-                    <ul>
-                       <li><A href="/">"Core"</A></li>
-                       <li><A href="/settings">"Settings"</A></li>
-                    </ul>
-                </nav>
-                <Routes fallback=|| "Page not found.".into_view()>
-                    <Route path=StaticSegment("") view=CorePage/>
-                    <Route path=StaticSegment("settings") view=SettingsPage/>
-                </Routes>
-            </main>
+            <div class="shell">
+                <button
+                    class="mobile-toggle"
+                    aria-label="Toggle Navigation"
+                    on:click=move |_| set_open.set(!open.get())
+                >
+                    "≡"
+                </button>
+                <Sidebar open=open set_open=set_open/>
+                <div class="shell-main">
+                    <Routes fallback=|| "Page Not Found.".into_view()>
+                        <Route path=StaticSegment("") view=CorePage/>
+                        <Route path=StaticSegment("settings") view=SettingsPage/>
+                    </Routes>
+                </div>
+            </div>
         </Router>
+    }
+}
+
+// Vertical Navigation Bar
+#[component]
+fn Sidebar(open: ReadSignal<bool>, set_open: WriteSignal<bool>) -> impl IntoView {
+    view! {
+        <aside class=move || format!("sidebar{}", if open.get() { " open" } else { "" })>
+            <button
+                class="sidebar-toggle"
+                aria-label="Collapse Navigation"
+                on:click=move |_| set_open.set(!open.get())
+            >
+                {move || if open.get() { "«" } else { "»" }}
+            </button>
+            <div class="brand">
+                <span class="brand-text">"DAYBREAK"</span>
+            </div>
+            <nav class="side-nav">
+                <A href="/">
+                    <svg
+                        class="side-icon"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                    >
+                        <rect x="3" y="4" width="18" height="12" rx="1.5"/>
+                        <path d="M12 16v4M8 20h8"/>
+                    </svg>
+                    <span class="side-label">"Fleet"</span>
+                </A>
+                <A href="/settings">
+                    <span class="side-icon">"⌘"</span>
+                    <span class="side-label">"Settings"</span>
+                </A>
+            </nav>
+        </aside>
     }
 }
