@@ -3,7 +3,7 @@ use leptos::task::spawn;
 #[cfg(feature = "hydrate")]
 use std::time::Duration;
 
-use crate::pages::ui::{fmt_age, later, pill_state, Toast};
+use crate::pages::ui::{later, pill_state, Toast};
 use crate::server::{check_machines, del_machine, now_secs, wol_machine, MachineStatus};
 
 // Machines Page - Compact Cards With Wake And Delete
@@ -80,16 +80,6 @@ pub fn SettingsPage() -> impl IntoView {
                     {move || format!("{} Registered", list.get().len())}
                 </span>
             </div>
-            <span class="head-note">
-                {move || {
-                    let t = checked.get();
-                    if t == 0 {
-                        String::from("Waiting For First Check")
-                    } else {
-                        format!("Updated {}", fmt_age(now_secs() - t))
-                    }
-                }}
-            </span>
         </div>
         <Show when=move || !list.get().is_empty() fallback=move || view! {
             <div class="empty">

@@ -102,16 +102,6 @@ pub fn CorePage() -> impl IntoView {
                     }}
                 </span>
             </div>
-            <span class="head-note">
-                {move || {
-                    let t = checked.get();
-                    if t == 0 {
-                        String::from("Waiting For First Check")
-                    } else {
-                        format!("Updated {}", fmt_age(now_secs() - t))
-                    }
-                }}
-            </span>
         </div>
         <div class="add-card">
             <h3>"Register Machine"</h3>

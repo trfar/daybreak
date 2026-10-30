@@ -34,7 +34,7 @@ pub fn App() -> impl IntoView {
 
     view! {
         <Stylesheet id="leptos" href="/pkg/daybreak.css"/>
-        <Title text="DAYBREAK"/>
+        <Title text="Daybreak"/>
         <Router>
             <div class="shell">
                 <button
