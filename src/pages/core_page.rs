@@ -1,17 +1,17 @@
 use leptos::prelude::*;
 use leptos::task::spawn;
 use std::net::IpAddr;
-#[cfg(feature = "hydrate")]
-use std::time::Duration;
 
 use crate::pages::ui::{fmt_age, fmt_duration, later, pill_state, Toast, valid_mac};
-use crate::server::{check_machines, new_machine, now_secs, wol_machine, MachineStatus};
+use crate::server::{new_machine, wol_machine, MachineStatus};
 
 // Fleet Page - Detailed Machine Cards Plus Machine Setup
 #[component]
-pub fn CorePage() -> impl IntoView {
-    let (machines, set_machines) = signal(Vec::<MachineStatus>::new());
-    let (checked_at, set_checked_at) = signal(0_i64);
+pub fn CorePage(
+    machines: ReadSignal<Vec<MachineStatus>>,
+    checked_at: ReadSignal<i64>,
+    refresh: Callback<()>,
+) -> impl IntoView {
     let (wake_id, set_wake_id) = signal(None::<i64>);
     let (toast, set_toast) = signal(None::<(String, bool)>);
     let (name, set_name) = signal(String::new());
@@ -19,17 +19,6 @@ pub fn CorePage() -> impl IntoView {
     let (mac, set_mac) = signal(String::new());
     let (errs, set_errs) = signal((String::new(), String::new(), String::new()));
     let (busy, set_busy) = signal(false);
-    #[cfg(not(feature = "hydrate"))]
-    let _ = (set_machines, set_checked_at);
-
-    // Initial Fetch And 10 Second Polling (Client Only)
-    #[cfg(feature = "hydrate")]
-    {
-        let (m, c) = (set_machines, set_checked_at);
-        refresh(m, c);
-        let (m2, c2) = (set_machines, set_checked_at);
-        set_interval(move || refresh(m2, c2), Duration::from_secs(10));
-    }
 
     let add = move || {
         let n = name.get().trim().to_string();
@@ -52,13 +41,13 @@ pub fn CorePage() -> impl IntoView {
             set_mac.set(String::new());
             set_busy.set(true);
             let (n2, i2, mc2) = (n, i, mc);
-            let (m, c, t, b) = (set_machines, set_checked_at, set_toast, set_busy);
+            let (t, b, r) = (set_toast, set_busy, refresh.clone());
             spawn(async move {
                 let err = match new_machine(n2, i2, mc2).await {
                     Ok(()) => {
                         t.set(Some((String::from("Machine Added"), false)));
                         // New Machine Is Probed Server-Side; Pull Its Real State Now
-                        refresh(m, c);
+                        r.run(());
                         None
                     }
                     Err(e) => Some(format!("Add Failed {e}")),
@@ -178,16 +167,6 @@ pub fn CorePage() -> impl IntoView {
         </Show>
         <Toast toast=toast/>
     }
-}
-
-// Fetch Fleet State From The Server
-fn refresh(m: WriteSignal<Vec<MachineStatus>>, c: WriteSignal<i64>) {
-    spawn(async move {
-        if let Ok(status) = check_machines().await {
-            m.set(status);
-            c.set(now_secs());
-        }
-    });
 }
 
 // Detailed Machine Card

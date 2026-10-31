@@ -1,30 +1,19 @@
 use leptos::prelude::*;
 use leptos::task::spawn;
-#[cfg(feature = "hydrate")]
-use std::time::Duration;
 
 use crate::pages::ui::{later, pill_state, Toast};
-use crate::server::{check_machines, del_machine, now_secs, wol_machine, MachineStatus};
+use crate::server::{del_machine, wol_machine, MachineStatus};
 
-// Machines Page - Compact Cards With Wake And Delete
+// Machines Page - Compact Cards With Wake And Delete, Fed By Shared Fleet State
 #[component]
-pub fn SettingsPage() -> impl IntoView {
-    let (machines, set_machines) = signal(Vec::<MachineStatus>::new());
-    let (checked_at, set_checked_at) = signal(0_i64);
+pub fn SettingsPage(
+    machines: ReadSignal<Vec<MachineStatus>>,
+    checked_at: ReadSignal<i64>,
+    refresh: Callback<()>,
+) -> impl IntoView {
     let (wake_id, set_wake_id) = signal(None::<i64>);
     let (confirm_id, set_confirm_id) = signal(None::<i64>);
     let (toast, set_toast) = signal(None::<(String, bool)>);
-    #[cfg(not(feature = "hydrate"))]
-    let _ = (set_machines, set_checked_at);
-
-    // Initial Fetch And 10 Second Polling (Client Only)
-    #[cfg(feature = "hydrate")]
-    {
-        let (m, c) = (set_machines, set_checked_at);
-        refresh(m, c);
-        let (m2, c2) = (set_machines, set_checked_at);
-        set_interval(move || refresh(m2, c2), Duration::from_secs(10));
-    }
 
     let wake = Callback::new(move |id: i64| {
         set_wake_id.set(Some(id));
@@ -40,30 +29,33 @@ pub fn SettingsPage() -> impl IntoView {
         });
     });
 
-    let del = move |id: i64| move |_| {
-        if confirm_id.get() == Some(id) {
-            set_confirm_id.set(None);
-            let (m, c, t) = (set_machines, set_checked_at, set_toast);
-            spawn(async move {
-                let ok = matches!(del_machine(id as i32).await, Ok(()));
-                t.set(Some(if ok {
-                    (String::from("Machine Removed"), false)
-                } else {
-                    (String::from("Delete Failed"), true)
-                }));
-                if ok {
-                    refresh(m, c);
-                }
-                later(4_000, move || t.set(None));
-            });
-        } else {
-            set_confirm_id.set(Some(id));
-            let (c, sc) = (confirm_id, set_confirm_id);
-            later(3_000, move || {
-                if c.get() == Some(id) {
-                    sc.set(None);
-                }
-            });
+    let del = move |id: i64| {
+        let r = refresh.clone();
+        move |_| {
+            if confirm_id.get() == Some(id) {
+                set_confirm_id.set(None);
+                let (t, r2) = (set_toast, r);
+                spawn(async move {
+                    let ok = matches!(del_machine(id as i32).await, Ok(()));
+                    t.set(Some(if ok {
+                        (String::from("Machine Removed"), false)
+                    } else {
+                        (String::from("Delete Failed"), true)
+                    }));
+                    if ok {
+                        r2.run(());
+                    }
+                    later(4_000, move || t.set(None));
+                });
+            } else {
+                set_confirm_id.set(Some(id));
+                let (c, sc) = (confirm_id, set_confirm_id);
+                later(3_000, move || {
+                    if c.get() == Some(id) {
+                        sc.set(None);
+                    }
+                });
+            }
         }
     };
 
@@ -85,7 +77,7 @@ pub fn SettingsPage() -> impl IntoView {
             <div class="empty">
                 <p class="empty-title">"No Machines Yet"</p>
                 <p>"Register Machines From The Fleet Page"</p>
-                <a href="/" class="btn btn-primary">"Go To Fleet"</a>
+                <a href="/settings" class="btn btn-primary">"Go To Fleet"</a>
             </div>
         }>
             <div class="card-grid">
@@ -119,16 +111,6 @@ pub fn SettingsPage() -> impl IntoView {
         </Show>
         <Toast toast=toast/>
     }
-}
-
-// Fetch Fleet State From The Server
-fn refresh(m: WriteSignal<Vec<MachineStatus>>, c: WriteSignal<i64>) {
-    spawn(async move {
-        if let Ok(status) = check_machines().await {
-            m.set(status);
-            c.set(now_secs());
-        }
-    });
 }
 
 // Compact Machine Card - Basic Info Plus Wake And Delete

@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 leptos = { version = "0.8.22" }
 leptos_router = { version = "0.8.17" }
 axum = { version = "0.8.9", optional = true }
+tower-http = { version = "0.6.11", features = ["compression-gzip", "compression-br"], optional = true }
 console_error_panic_hook = { version = "0.1.7", optional = true }
 leptos_axum = { version = "0.8.10", optional = true }
 leptos_meta = { version = "0.8.7" }
@@ -27,6 +28,7 @@ hydrate = [
 ]
 ssr = [
     "dep:axum",
+    "dep:tower-http",
     "dep:tokio",
     "dep:leptos_axum",
     "leptos/ssr",

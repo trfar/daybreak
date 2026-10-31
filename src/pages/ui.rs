@@ -1,6 +1,17 @@
 use leptos::prelude::*;
+use leptos::task::spawn;
 
-use crate::server::MachineStatus;
+use crate::server::{check_machines, now_secs, MachineStatus};
+
+// Fetch Fleet State Into The Shared Signals
+pub fn refresh(m: WriteSignal<Vec<MachineStatus>>, c: WriteSignal<i64>) {
+    spawn(async move {
+        if let Ok(status) = check_machines().await {
+            m.set(status);
+            c.set(now_secs());
+        }
+    });
+}
 
 // Shared Status Pill State (css class, label)
 pub fn pill_state(ms: &MachineStatus, checked: i64) -> (&'static str, &'static str) {

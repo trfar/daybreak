@@ -95,7 +95,8 @@ async fn main() {
         )
         .fallback(leptos_axum::file_and_error_handler(shell))
         .with_state(leptos_options)
-        .layer(axum::middleware::from_fn(revalidate));
+        .layer(axum::middleware::from_fn(revalidate))
+        .layer(tower_http::compression::CompressionLayer::new());
 
     // Running with Axum
     log!("Listening on http://{}", &addr);
