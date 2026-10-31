@@ -1,9 +1,9 @@
 use leptos::prelude::*;
 use leptos::task::spawn;
-use std::net::IpAddr;
+use std::net::Ipv4Addr;
 
-use crate::pages::ui::{fmt_age, fmt_duration, later, pill_state, Toast, valid_mac};
-use crate::server::{new_machine, wol_machine, MachineStatus};
+use crate::pages::ui::{fmt_age, fmt_duration, later, MachineHead, MachineRows, Toast, wake_label, wake_machine};
+use crate::server::{new_machine, valid_mac, MachineStatus};
 
 // Fleet Page - Detailed Machine Cards Plus Machine Setup
 #[component]
@@ -26,8 +26,8 @@ pub fn CorePage(
         let mc = mac.get().trim().to_lowercase();
         let (en, ei, em) = if n.is_empty() {
             (String::from("Required"), String::new(), String::new())
-        } else if i.parse::<IpAddr>().is_err() {
-            (String::new(), String::from("Invalid Ip"), String::new())
+        } else if i.parse::<Ipv4Addr>().is_err() {
+            (String::new(), String::from("Invalid IPv4"), String::new())
         } else if !valid_mac(&mc) {
             (String::new(), String::new(), String::from("Use aa:bb:cc:dd:ee:ff"))
         } else {
@@ -62,17 +62,7 @@ pub fn CorePage(
     };
 
     let wake = Callback::new(move |id: i64| {
-        set_wake_id.set(Some(id));
-        let (w, t) = (set_wake_id, set_toast);
-        spawn(async move {
-            let (note, err) = match wol_machine(id as i32).await {
-                Ok(o) => (o.note, !o.sent),
-                Err(e) => (format!("Wake Failed {e}"), true),
-            };
-            w.set(None);
-            t.set(Some((note, err)));
-            later(4_000, move || t.set(None));
-        });
+        wake_machine(id, set_wake_id, set_toast)
     });
 
     let list = machines;
@@ -114,7 +104,7 @@ pub fn CorePage(
                     </Show>
                 </div>
                 <div class="field">
-                    <label for="m-ip">"Ip"</label>
+                    <label for="m-ip">"IPv4 Address"</label>
                     <input
                         id="m-ip"
                         placeholder="192.168.1.10"
@@ -173,14 +163,9 @@ pub fn CorePage(
 #[component]
 fn MachineCard(ms: MachineStatus, waking: bool, checked: i64, on_wake: Callback<()>) -> impl IntoView {
     let up = ms.up;
-    let (pill_cls, pill_txt) = pill_state(&ms, checked);
-    let name = ms.machine.name;
-    let ip = ms.machine.ip_address;
-    let mac = ms.machine.mac_address;
     let last_change = ms.machine.last_state_change;
     let last_wake = ms.machine.last_wake;
-    let pill_class = format!("pill {pill_cls}");
-    let wake_label = if waking { "Waking…" } else if up { "Online" } else { "Wake" };
+    let label = wake_label(waking, up);
     let state_txt = if up {
         format!("Up For {}", fmt_duration(checked.saturating_sub(last_change)))
     } else if last_change > 0 {
@@ -191,22 +176,9 @@ fn MachineCard(ms: MachineStatus, waking: bool, checked: i64, on_wake: Callback<
 
     view! {
         <div class="machine-card">
-            <div class="card-top">
-                <span class="machine-name">{name}</span>
-                <span class=pill_class>
-                    <span class="dot"/>
-                    {pill_txt}
-                </span>
-            </div>
+            <MachineHead ms=ms.clone() checked=checked/>
             <div class="data-rows">
-                <div class="data-row">
-                    <span class="data-key">"IP"</span>
-                    <span class="data-val hot">{ip}</span>
-                </div>
-                <div class="data-row">
-                    <span class="data-key">"MAC"</span>
-                    <span class="data-val">{mac}</span>
-                </div>
+                <MachineRows ms=ms/>
                 <div class="data-row">
                     <span class="data-key">"STATE"</span>
                     <span class="data-val">{state_txt}</span>
@@ -221,7 +193,7 @@ fn MachineCard(ms: MachineStatus, waking: bool, checked: i64, on_wake: Callback<
                 </Show>
             </div>
             <button class="wake-btn" disabled=waking || up on:click=move |_| on_wake.run(())>
-                {wake_label}
+                {label}
             </button>
         </div>
     }

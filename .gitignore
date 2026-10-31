@@ -1,5 +1,6 @@
 # PROJECT FILES:
 *.env
+topology.db
 
 # Cargo: COMPILED BINARIES
 /target

@@ -1,8 +1,8 @@
 use leptos::prelude::*;
 use leptos::task::spawn;
 
-use crate::pages::ui::{later, pill_state, Toast};
-use crate::server::{del_machine, wol_machine, MachineStatus};
+use crate::pages::ui::{later, MachineHead, MachineRows, Toast, wake_label, wake_machine};
+use crate::server::{del_machine, MachineStatus};
 
 // Machines Page - Compact Cards With Wake And Delete, Fed By Shared Fleet State
 #[component]
@@ -16,17 +16,7 @@ pub fn SettingsPage(
     let (toast, set_toast) = signal(None::<(String, bool)>);
 
     let wake = Callback::new(move |id: i64| {
-        set_wake_id.set(Some(id));
-        let (w, t) = (set_wake_id, set_toast);
-        spawn(async move {
-            let (note, err) = match wol_machine(id as i32).await {
-                Ok(o) => (o.note, !o.sent),
-                Err(e) => (format!("Wake Failed {e}"), true),
-            };
-            w.set(None);
-            t.set(Some((note, err)));
-            later(4_000, move || t.set(None));
-        });
+        wake_machine(id, set_wake_id, set_toast)
     });
 
     let del = move |id: i64| {
@@ -123,37 +113,19 @@ fn MiniCard(
     on_wake: Callback<()>,
     on_del: Callback<()>,
 ) -> impl IntoView {
-    let (pill_cls, pill_txt) = pill_state(&ms, checked);
-    let name = ms.machine.name;
-    let ip = ms.machine.ip_address;
-    let mac = ms.machine.mac_address;
     let up = ms.up;
-    let pill_class = format!("pill {pill_cls}");
-    let wake_label = if waking { "Waking…" } else if up { "Online" } else { "Wake" };
+    let label = wake_label(waking, up);
     let del_cls = if confirming { "btn btn-sm btn-danger" } else { "btn btn-sm" };
 
     view! {
         <div class="machine-card">
-            <div class="card-top">
-                <span class="machine-name">{name}</span>
-                <span class=pill_class>
-                    <span class="dot"/>
-                    {pill_txt}
-                </span>
-            </div>
+            <MachineHead ms=ms.clone() checked=checked/>
             <div class="data-rows">
-                <div class="data-row">
-                    <span class="data-key">"IP"</span>
-                    <span class="data-val hot">{ip}</span>
-                </div>
-                <div class="data-row">
-                    <span class="data-key">"MAC"</span>
-                    <span class="data-val">{mac}</span>
-                </div>
+                <MachineRows ms=ms/>
             </div>
             <div class="card-actions">
                 <button class="btn btn-sm" disabled=waking || up on:click=move |_| on_wake.run(())>
-                    {wake_label}
+                    {label}
                 </button>
                 <button class=del_cls on:click=move |_| on_del.run(())>
                     {if confirming { "Confirm?" } else { "Delete" }}

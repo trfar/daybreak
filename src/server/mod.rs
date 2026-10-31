@@ -25,6 +25,13 @@ pub struct MachineStatus {
     pub up: bool,
 }
 
+// Fleet State With The Server's Check Timestamp, So The Ui Never Mixes Clocks
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FleetStatus {
+    pub now: i64,
+    pub machines: Vec<MachineStatus>,
+}
+
 // Wake On Lan Result
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WolOutcome {
@@ -38,6 +45,15 @@ pub fn now_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+// Mac Shape Check, Shared By The Ui And The Server So Both Enforce The Same Rule
+pub fn valid_mac(m: &str) -> bool {
+    let parts: Vec<&str> = m.split(':').collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 // Fetch All Machines
@@ -79,6 +95,19 @@ pub async fn new_machine(
     ip_address: String,
     mac_address: String,
 ) -> Result<(), ServerFnError> {
+    // The Ui Validates Too, But The Endpoint Is Reachable Without It
+    let name = name.trim().to_string();
+    let ip_address = ip_address.trim().to_string();
+    let mac_address = mac_address.trim().to_lowercase();
+    if name.is_empty() {
+        return Err(ServerFnError::new("Name Is Required"));
+    }
+    if ip_address.parse::<std::net::Ipv4Addr>().is_err() {
+        return Err(ServerFnError::new("Invalid IPv4 Address"));
+    }
+    if !valid_mac(&mac_address) {
+        return Err(ServerFnError::new("Invalid Mac (use aa:bb:cc:dd:ee:ff)"));
+    }
     let db = open_sqlite()?;
     let id = {
         let rsql = db
@@ -92,6 +121,7 @@ pub async fn new_machine(
         rsql.last_insert_rowid()
     };
     // Probe Off The Runtime Thread, And Without Holding The Db Lock
+    // 22 Must Match The probe_port Default In main.rs
     let ip = ip_address;
     let up = tokio::task::spawn_blocking(move || probe_alive(&ip, 22))
         .await
@@ -165,7 +195,7 @@ pub async fn wol_machine(id: i32) -> Result<WolOutcome, ServerFnError> {
         sock.send_to(&packet, "255.255.255.255:9")
             .map_err(ServerFnError::new)?;
         // TODO(train): Multi-Nic - Bind The Socket To The Interface That Routes To The Target Subnet
-        std::thread::sleep(Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let rsql = db
         .lock()
@@ -183,7 +213,7 @@ pub async fn wol_machine(id: i32) -> Result<WolOutcome, ServerFnError> {
 
 // Probe All Machines In Parallel And Track State Changes
 #[server(name = CheckMachines, prefix = "/api", endpoint = "check_machines")]
-pub async fn check_machines() -> Result<Vec<MachineStatus>, ServerFnError> {
+pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
     let db = open_sqlite()?;
     let (machines, last_ups) = {
         let rsql = db
@@ -261,7 +291,8 @@ pub async fn check_machines() -> Result<Vec<MachineStatus>, ServerFnError> {
         }
         status.push(MachineStatus { machine, up });
     }
-    Ok(status)
+    // Return The Server's Clock So Uptimes Stay Right Even When A Browser's Clock Drifts
+    Ok(FleetStatus { now, machines: status })
 }
 
 // Tcp Liveness Probe

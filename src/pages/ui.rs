@@ -1,15 +1,30 @@
 use leptos::prelude::*;
 use leptos::task::spawn;
 
-use crate::server::{check_machines, now_secs, MachineStatus};
+use crate::server::{check_machines, wol_machine, MachineStatus};
 
 // Fetch Fleet State Into The Shared Signals
 pub fn refresh(m: WriteSignal<Vec<MachineStatus>>, c: WriteSignal<i64>) {
     spawn(async move {
         if let Ok(status) = check_machines().await {
-            m.set(status);
-            c.set(now_secs());
+            m.set(status.machines);
+            // Server Clock, Not This Browser's, So Uptimes Survive A Drifted Laptop
+            c.set(status.now);
         }
+    });
+}
+
+// Shared Wake Handler: Call The Server Fn, Show A Toast, Clear It After 4s
+pub fn wake_machine(id: i64, set_wake_id: WriteSignal<Option<i64>>, set_toast: WriteSignal<Option<(String, bool)>>) {
+    set_wake_id.set(Some(id));
+    spawn(async move {
+        let (note, err) = match wol_machine(id as i32).await {
+            Ok(o) => (o.note, !o.sent),
+            Err(e) => (format!("Wake Failed {e}"), true),
+        };
+        set_wake_id.set(None);
+        set_toast.set(Some((note, err)));
+        later(4_000, move || set_toast.set(None));
     });
 }
 
@@ -28,13 +43,46 @@ pub fn pill_state(ms: &MachineStatus, checked: i64) -> (&'static str, &'static s
     }
 }
 
-// Mac Address Shape Check
-pub fn valid_mac(m: &str) -> bool {
-    let parts: Vec<&str> = m.split(':').collect();
-    parts.len() == 6
-        && parts
-            .iter()
-            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+// Wake Button Label Shared By Both Pages
+pub fn wake_label(waking: bool, up: bool) -> &'static str {
+    if waking {
+        "Waking…"
+    } else if up {
+        "Online"
+    } else {
+        "Wake"
+    }
+}
+
+// Card Head Shared By Both Pages: Name Plus Status Pill
+#[component]
+pub fn MachineHead(ms: MachineStatus, checked: i64) -> impl IntoView {
+    let (pill_cls, pill_txt) = pill_state(&ms, checked);
+    let pill_class = format!("pill {pill_cls}");
+    view! {
+        <div class="card-top">
+            <span class="machine-name">{ms.machine.name}</span>
+            <span class=pill_class>
+                <span class="dot"/>
+                {pill_txt}
+            </span>
+        </div>
+    }
+}
+
+// Ip And Mac Rows Shared By Both Pages
+#[component]
+pub fn MachineRows(ms: MachineStatus) -> impl IntoView {
+    view! {
+        <div class="data-row">
+            <span class="data-key">"IP"</span>
+            <span class="data-val hot">{ms.machine.ip_address}</span>
+        </div>
+        <div class="data-row">
+            <span class="data-key">"MAC"</span>
+            <span class="data-val">{ms.machine.mac_address}</span>
+        </div>
+    }
 }
 
 // Time Formatting Helpers
