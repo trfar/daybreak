@@ -560,10 +560,9 @@ input:focus {
     box-shadow: 16px 0 48px rgba(0, 0, 0, 0.5);
   }
 
-  .sidebar-toggle {
-    display: none;
-  }
-
+  // Keep the in-drawer close button (») visible on mobile so an open
+  // drawer can be closed: the fixed drawer (z-40) slides over the ≡
+  // button (z-35), hiding it, so the drawer needs its own close control.
   .mobile-toggle {
     display: block;
   }
