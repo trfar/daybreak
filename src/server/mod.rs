@@ -123,7 +123,8 @@ pub async fn new_machine(
     // Probe Off The Runtime Thread, And Without Holding The Db Lock
     // 22 Must Match The probe_port Default In main.rs
     let ip = ip_address;
-    let up = tokio::task::spawn_blocking(move || probe_alive(&ip, 22))
+    let mac = mac_address;
+    let up = tokio::task::spawn_blocking(move || probe_alive(&ip, 22, &mac))
         .await
         .unwrap_or(false);
     if up {
@@ -254,9 +255,15 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
         .iter()
         .zip(last_ups.iter())
         .map(|(m, last_up)| {
-            let (id, ip, port, last_up) = (m.id, m.ip_address.clone(), m.probe_port, *last_up);
+            let (id, ip, mac, port, last_up) = (
+                m.id,
+                m.ip_address.clone(),
+                m.mac_address.clone(),
+                m.probe_port,
+                *last_up,
+            );
             tokio::task::spawn_blocking(move || {
-                let up = probe_alive(&ip, port as u16);
+                let up = probe_alive(&ip, port as u16, &mac);
                 (id, last_up, up)
             })
         })
@@ -295,11 +302,44 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
     Ok(FleetStatus { now, machines: status })
 }
 
-// Tcp Liveness Probe
-// A Refused Connection Proves The Host Is Up, Only The Port Is Closed
-// TODO(train): A Host Firewall That Drops Will Read As Down; An Arp Probe Removes That Ambiguity
+// Liveness Probe: Ping First, Tcp Fallback, Arp Logged For Diagnostics
+// Runs Only While A Browser Polls (check_machines) — There Is No Background Loop
 #[cfg(feature = "ssr")]
-fn probe_alive(ip: &str, port: u16) -> bool {
+fn probe_alive(ip: &str, port: u16, want_mac: &str) -> bool {
+    let ping = ping_ok(ip);
+    // Skip Tcp When Ping Already Proved The Host Up (The Old Binary Logged It As "-")
+    let tcp = if ping { None } else { Some(tcp_ok(ip, port)) };
+    let up = ping || tcp.unwrap_or(false);
+    // Arp Is Diagnostic Only: A Stale Entry Must Not Rescue A Silent Host
+    eprintln!(
+        "[probe] {} ping={} tcp={} arp=[saw={} want={}] => {}",
+        ip,
+        if ping { "Y" } else { "N" },
+        match tcp {
+            Some(true) => "Y",
+            Some(false) => "N",
+            None => "-",
+        },
+        arp_mac(ip),
+        want_mac,
+        if up { "UP" } else { "DOWN" }
+    );
+    up
+}
+
+// Icmp Echo Via System Ping; Two Packets So One Lost Frame Does Not Read As Down
+#[cfg(feature = "ssr")]
+fn ping_ok(ip: &str) -> bool {
+    std::process::Command::new("ping")
+        .args(["-c", "2", ip])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+// Tcp Liveness Probe; A Refused Connection Proves The Host Is Up, Only The Port Is Closed
+#[cfg(feature = "ssr")]
+fn tcp_ok(ip: &str, port: u16) -> bool {
     let addr = match (ip, port).to_socket_addrs().ok().and_then(|mut a| a.next()) {
         Some(a) => a,
         None => return false,
@@ -309,6 +349,19 @@ fn probe_alive(ip: &str, port: u16) -> bool {
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => true,
         Err(_) => false,
     }
+}
+
+// Mac The Kernel Bound To This Ip (Linux /proc/net/arp); "none" Elsewhere Or Unresolved
+#[cfg(feature = "ssr")]
+fn arp_mac(ip: &str) -> String {
+    std::fs::read_to_string("/proc/net/arp")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find(|l| l.split_whitespace().next() == Some(ip))
+                .map(|l| l.split_whitespace().nth(3).unwrap_or("none").to_string())
+        })
+        .unwrap_or_else(|| "none".to_string())
 }
 
 // Pull SQLite From Context
