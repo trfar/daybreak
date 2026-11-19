@@ -299,7 +299,10 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
         status.push(MachineStatus { machine, up });
     }
     // Return The Server's Clock So Uptimes Stay Right Even When A Browser's Clock Drifts
-    Ok(FleetStatus { now, machines: status })
+    Ok(FleetStatus {
+        now,
+        machines: status,
+    })
 }
 
 // Liveness Probe: Ping First, Tcp Fallback, Arp Logged For Diagnostics

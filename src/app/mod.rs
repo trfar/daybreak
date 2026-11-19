@@ -57,7 +57,7 @@ pub fn App() -> impl IntoView {
     let r2 = do_refresh.clone();
     let machines_view = move || {
         let r = r1.clone();
-        SettingsPage(SettingsPageProps { machines, checked_at, refresh: r })
+        SettingsPage(SettingsPageProps { machines, refresh: r })
     };
     let fleet_view = move || {
         let r = r2.clone();

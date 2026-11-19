@@ -29,26 +29,18 @@ pub fn wake_machine(id: i64, set_wake_id: WriteSignal<Option<i64>>, set_toast: W
 }
 
 // Shared Status Pill State (css class, label)
-pub fn pill_state(ms: &MachineStatus, checked: i64) -> (&'static str, &'static str) {
-    let booting = ms.up
-        && ms.machine.last_state_change > 0
-        && checked > 0
-        && checked - ms.machine.last_state_change < 30;
-    if booting {
-        ("booting", "BOOTING")
-    } else if ms.up {
+pub fn pill_state(ms: &MachineStatus) -> (&'static str, &'static str) {
+    if ms.up {
         ("up", "UP")
     } else {
         ("down", "DOWN")
     }
 }
 
-// Wake Button Label Shared By Both Pages
-pub fn wake_label(waking: bool, up: bool) -> &'static str {
+// Wake Button Label Shared By Both Pages: Always Wakeable, Even When Up
+pub fn wake_label(waking: bool) -> &'static str {
     if waking {
         "Waking…"
-    } else if up {
-        "Online"
     } else {
         "Wake"
     }
@@ -56,8 +48,8 @@ pub fn wake_label(waking: bool, up: bool) -> &'static str {
 
 // Card Head Shared By Both Pages: Name Plus Status Pill
 #[component]
-pub fn MachineHead(ms: MachineStatus, checked: i64) -> impl IntoView {
-    let (pill_cls, pill_txt) = pill_state(&ms, checked);
+pub fn MachineHead(ms: MachineStatus) -> impl IntoView {
+    let (pill_cls, pill_txt) = pill_state(&ms);
     let pill_class = format!("pill {pill_cls}");
     view! {
         <div class="card-top">
@@ -100,22 +92,6 @@ pub fn fmt_age(secs: i64) -> String {
         return format!("{}m ago", secs / 60);
     }
     format!("{secs}s ago")
-}
-
-pub fn fmt_duration(secs: i64) -> String {
-    if secs <= 0 {
-        return String::from("Now");
-    }
-    if secs >= 86400 {
-        return format!("{}d {}h", secs / 86400, (secs % 86400) / 3600);
-    }
-    if secs >= 3600 {
-        return format!("{}h {}m", secs / 3600, (secs % 3600) / 60);
-    }
-    if secs >= 60 {
-        return format!("{}m {}s", secs / 60, secs % 60);
-    }
-    format!("{secs}s")
 }
 
 // Run A Closure After A Delay (Client Only)

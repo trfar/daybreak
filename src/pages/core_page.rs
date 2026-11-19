@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos::task::spawn;
 use std::net::Ipv4Addr;
 
-use crate::pages::ui::{fmt_age, fmt_duration, later, MachineHead, MachineRows, Toast, wake_label, wake_machine};
+use crate::pages::ui::{fmt_age, later, MachineHead, MachineRows, Toast, wake_label, wake_machine};
 use crate::server::{new_machine, valid_mac, MachineStatus};
 
 // Fleet Page - Detailed Machine Cards Plus Machine Setup
@@ -163,25 +163,17 @@ pub fn CorePage(
 #[component]
 fn MachineCard(ms: MachineStatus, waking: bool, checked: i64, on_wake: Callback<()>) -> impl IntoView {
     let up = ms.up;
-    let last_change = ms.machine.last_state_change;
     let last_wake = ms.machine.last_wake;
-    let label = wake_label(waking, up);
-    let state_txt = if up {
-        format!("Up For {}", fmt_duration(checked.saturating_sub(last_change)))
-    } else if last_change > 0 {
-        format!("Down Since {}", fmt_age(checked.saturating_sub(last_change)))
-    } else {
-        String::from("Unknown")
-    };
+    let label = wake_label(waking);
 
     view! {
         <div class="machine-card">
-            <MachineHead ms=ms.clone() checked=checked/>
+            <MachineHead ms=ms.clone()/>
             <div class="data-rows">
                 <MachineRows ms=ms/>
                 <div class="data-row">
                     <span class="data-key">"STATE"</span>
-                    <span class="data-val">{state_txt}</span>
+                    <span class="data-val">{if up { "UP" } else { "DOWN" }}</span>
                 </div>
                 <Show when=move || { last_wake > 0 }>
                     <div class="data-row">
@@ -192,7 +184,7 @@ fn MachineCard(ms: MachineStatus, waking: bool, checked: i64, on_wake: Callback<
                     </div>
                 </Show>
             </div>
-            <button class="wake-btn" disabled=waking || up on:click=move |_| on_wake.run(())>
+            <button class="wake-btn" disabled=waking on:click=move |_| on_wake.run(())>
                 {label}
             </button>
         </div>

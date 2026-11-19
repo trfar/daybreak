@@ -8,7 +8,6 @@ use crate::server::{del_machine, MachineStatus};
 #[component]
 pub fn SettingsPage(
     machines: ReadSignal<Vec<MachineStatus>>,
-    checked_at: ReadSignal<i64>,
     refresh: Callback<()>,
 ) -> impl IntoView {
     let (wake_id, set_wake_id) = signal(None::<i64>);
@@ -52,7 +51,6 @@ pub fn SettingsPage(
     let list = machines;
     let wake_sig = wake_id;
     let confirm = confirm_id;
-    let checked = checked_at;
 
     view! {
         <div class="page-head">
@@ -74,7 +72,6 @@ pub fn SettingsPage(
                 {move || {
                     let wake_now = wake_sig.get();
                     let confirm_now = confirm.get();
-                    let checked_now = checked.get();
                     list.get().into_iter().map(|ms| {
                         let id = ms.machine.id;
                         let on_wake = Callback::new({
@@ -90,7 +87,6 @@ pub fn SettingsPage(
                                 ms=ms
                                 waking=wake_now == Some(id)
                                 confirming=confirm_now == Some(id)
-                                checked=checked_now
                                 on_wake=on_wake
                                 on_del=on_del
                             />
@@ -109,22 +105,20 @@ fn MiniCard(
     ms: MachineStatus,
     waking: bool,
     confirming: bool,
-    checked: i64,
     on_wake: Callback<()>,
     on_del: Callback<()>,
 ) -> impl IntoView {
-    let up = ms.up;
-    let label = wake_label(waking, up);
+    let label = wake_label(waking);
     let del_cls = if confirming { "btn btn-sm btn-danger" } else { "btn btn-sm" };
 
     view! {
         <div class="machine-card">
-            <MachineHead ms=ms.clone() checked=checked/>
+            <MachineHead ms=ms.clone()/>
             <div class="data-rows">
                 <MachineRows ms=ms/>
             </div>
             <div class="card-actions">
-                <button class="btn btn-sm" disabled=waking || up on:click=move |_| on_wake.run(())>
+                <button class="btn btn-sm" disabled=waking on:click=move |_| on_wake.run(())>
                     {label}
                 </button>
                 <button class=del_cls on:click=move |_| on_del.run(())>
