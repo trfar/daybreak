@@ -16,6 +16,7 @@ pub struct Machine {
     pub probe_port: i32,
     pub last_state_change: i64,
     pub last_wake: i64,
+    pub last_up: i64,
 }
 
 // Machine With Live Probe State
@@ -59,33 +60,11 @@ pub fn valid_mac(m: &str) -> bool {
 // Fetch All Machines
 #[server(name = GetMachine, prefix = "/api", endpoint = "get_machines")]
 pub async fn get_machines() -> Result<Vec<Machine>, ServerFnError> {
-    let db = open_sqlite()?;
-    let rsql = db
+    let topo = open_topo()?;
+    Ok(topo
         .lock()
-        .map_err(|_| ServerFnError::new("SQLite Lock Error"))?;
-    let mut stmt = rsql
-        .prepare(
-            "SELECT id, name, ip_address, mac_address, probe_port, last_state_change, last_wake FROM machines",
-        )
-        .map_err(ServerFnError::new)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(Machine {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                ip_address: row.get(2)?,
-                mac_address: row.get(3)?,
-                probe_port: row.get(4)?,
-                last_state_change: row.get(5)?,
-                last_wake: row.get(6)?,
-            })
-        })
-        .map_err(ServerFnError::new)?;
-    let mut machines = Vec::new();
-    for row in rows {
-        machines.push(row.map_err(ServerFnError::new)?);
-    }
-    Ok(machines)
+        .map_err(|_| ServerFnError::new("Topology Lock Error"))?
+        .clone())
 }
 
 // Insert A Machine, Then Probe It So The First Render Has Real State
@@ -108,35 +87,42 @@ pub async fn new_machine(
     if !valid_mac(&mac_address) {
         return Err(ServerFnError::new("Invalid Mac (use aa:bb:cc:dd:ee:ff)"));
     }
-    let db = open_sqlite()?;
+    let topo = open_topo()?;
     let id = {
-        let rsql = db
+        let mut machines = topo
             .lock()
-            .map_err(|_| ServerFnError::new("SQLite Lock Error"))?;
-        rsql.execute(
-            "INSERT INTO machines (name, ip_address, mac_address) VALUES (?1, ?2, ?3)",
-            rusqlite::params![name, ip_address, mac_address],
-        )
-        .map_err(ServerFnError::new)?;
-        rsql.last_insert_rowid()
+            .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
+        let id = machines.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        machines.push(Machine {
+            id,
+            name,
+            ip_address: ip_address.clone(),
+            mac_address: mac_address.clone(),
+            probe_port: 22,
+            last_state_change: 0,
+            last_wake: 0,
+            last_up: 0,
+        });
+        save_topo(&*machines)?;
+        id
     };
-    // Probe Off The Runtime Thread, And Without Holding The Db Lock
-    // 22 Must Match The probe_port Default In main.rs
+    // Probe Off The Runtime Thread, And Without Holding The Topology Lock
+    // 22 Is The Default Probe Port For New Machines
     let ip = ip_address;
     let mac = mac_address;
     let up = tokio::task::spawn_blocking(move || probe_alive(&ip, 22, &mac))
         .await
         .unwrap_or(false);
     if up {
-        let rsql = db
+        let mut machines = topo
             .lock()
-            .map_err(|_| ServerFnError::new("SQLite Lock Error"))?;
+            .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
         // Backdate So A Machine Found Up Does Not Read As Just Booted
-        rsql.execute(
-            "UPDATE machines SET last_up = 1, last_state_change = ?2 WHERE id = ?1",
-            rusqlite::params![id, now_secs().saturating_sub(30)],
-        )
-        .map_err(ServerFnError::new)?;
+        if let Some(m) = machines.iter_mut().find(|m| m.id == id) {
+            m.last_up = 1;
+            m.last_state_change = now_secs().saturating_sub(30);
+            save_topo(&*machines)?;
+        }
     }
     Ok(())
 }
@@ -144,29 +130,31 @@ pub async fn new_machine(
 // Delete A Machine
 #[server(name = DelMachine, prefix = "/api", endpoint = "del_machine")]
 pub async fn del_machine(id: i32) -> Result<(), ServerFnError> {
-    let db = open_sqlite()?;
-    let rsql = db
+    let topo = open_topo()?;
+    let mut machines = topo
         .lock()
-        .map_err(|_| ServerFnError::new("SQLite Lock Error"))?;
-    rsql.execute("DELETE FROM machines WHERE id = ?1", rusqlite::params![id])
-        .map_err(ServerFnError::new)?;
+        .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
+    let len = machines.len();
+    machines.retain(|m| m.id != id as i64);
+    if machines.len() != len {
+        save_topo(&*machines)?;
+    }
     Ok(())
 }
 
 // Send Wake On Lan Magic Packets To A Machine
 #[server(name = WolMachine, prefix = "/api", endpoint = "wol_machine")]
 pub async fn wol_machine(id: i32) -> Result<WolOutcome, ServerFnError> {
-    let db = open_sqlite()?;
+    let topo = open_topo()?;
     let (name, mac) = {
-        let rsql = db
+        let machines = topo
             .lock()
-            .map_err(|_| ServerFnError::new("SQLite Lock Error"))?;
-        rsql.query_row(
-            "SELECT name, mac_address FROM machines WHERE id = ?1",
-            rusqlite::params![id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .map_err(|_| ServerFnError::new("Machine Not Found"))?
+            .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
+        let m = machines
+            .iter()
+            .find(|m| m.id == id as i64)
+            .ok_or_else(|| ServerFnError::new("Machine Not Found"))?;
+        (m.name.clone(), m.mac_address.clone())
     };
     // Mac In The Form aa:bb:cc:dd:ee:ff
     let mac_bytes: [u8; 6] = match mac
@@ -198,14 +186,15 @@ pub async fn wol_machine(id: i32) -> Result<WolOutcome, ServerFnError> {
         // TODO(train): Multi-Nic - Bind The Socket To The Interface That Routes To The Target Subnet
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let rsql = db
-        .lock()
-        .map_err(|_| ServerFnError::new("SQLite Lock Error"))?;
-    rsql.execute(
-        "UPDATE machines SET last_wake = ?2 WHERE id = ?1",
-        rusqlite::params![id, now_secs()],
-    )
-    .map_err(ServerFnError::new)?;
+    {
+        let mut machines = topo
+            .lock()
+            .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
+        if let Some(m) = machines.iter_mut().find(|m| m.id == id as i64) {
+            m.last_wake = now_secs();
+            save_topo(&*machines)?;
+        }
+    }
     Ok(WolOutcome {
         sent: true,
         note: format!("Wake Packets Sent To {name}"),
@@ -215,52 +204,21 @@ pub async fn wol_machine(id: i32) -> Result<WolOutcome, ServerFnError> {
 // Probe All Machines In Parallel And Track State Changes
 #[server(name = CheckMachines, prefix = "/api", endpoint = "check_machines")]
 pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
-    let db = open_sqlite()?;
-    let (machines, last_ups) = {
-        let rsql = db
-            .lock()
-            .map_err(|_| ServerFnError::new("SQLite Lock Error"))?;
-        let mut stmt = rsql
-            .prepare(
-                "SELECT id, name, ip_address, mac_address, probe_port, last_state_change, last_wake, last_up FROM machines",
-            )
-            .map_err(ServerFnError::new)?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    Machine {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        ip_address: row.get(2)?,
-                        mac_address: row.get(3)?,
-                        probe_port: row.get(4)?,
-                        last_state_change: row.get(5)?,
-                        last_wake: row.get(6)?,
-                    },
-                    row.get::<_, i64>(7)?,
-                ))
-            })
-            .map_err(ServerFnError::new)?;
-        let mut ms = Vec::new();
-        let mut us = Vec::new();
-        for r in rows {
-            let (m, u) = r.map_err(ServerFnError::new)?;
-            ms.push(m);
-            us.push(u);
-        }
-        (ms, us)
-    };
+    let topo = open_topo()?;
+    let machines = topo
+        .lock()
+        .map_err(|_| ServerFnError::new("Topology Lock Error"))?
+        .clone();
     // Probe Each Machine On Its Own Thread
     let handles: Vec<_> = machines
         .iter()
-        .zip(last_ups.iter())
-        .map(|(m, last_up)| {
+        .map(|m| {
             let (id, ip, mac, port, last_up) = (
                 m.id,
                 m.ip_address.clone(),
                 m.mac_address.clone(),
                 m.probe_port,
-                *last_up,
+                m.last_up,
             );
             tokio::task::spawn_blocking(move || {
                 let up = probe_alive(&ip, port as u16, &mac);
@@ -277,26 +235,29 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
     }
     // Record State Changes And Return Fresh State
     let now = now_secs();
-    let rsql = db
-        .lock()
-        .map_err(|_| ServerFnError::new("SQLite Lock Error"))?;
     let mut status = Vec::new();
-    for m in &machines {
-        let (last_up, up) = results
-            .iter()
-            .find(|r| r.0 == m.id)
-            .map(|r| (r.1, r.2))
-            .unwrap_or((0, false));
-        let mut machine = m.clone();
-        if up as i64 != last_up {
-            rsql.execute(
-                "UPDATE machines SET last_up = ?2, last_state_change = ?3 WHERE id = ?1",
-                rusqlite::params![m.id, up as i64, now],
-            )
-            .map_err(ServerFnError::new)?;
-            machine.last_state_change = now;
+    {
+        let mut machines = topo
+            .lock()
+            .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
+        let mut changed = false;
+        for m in machines.iter_mut() {
+            let up = results
+                .iter()
+                .find(|r| r.0 == m.id)
+                .map(|r| r.2)
+                .unwrap_or(false);
+            if up as i64 != m.last_up {
+                m.last_up = up as i64;
+                m.last_state_change = now;
+                changed = true;
+            }
+            status.push(MachineStatus { machine: m.clone(), up });
         }
-        status.push(MachineStatus { machine, up });
+        // Only Touch The File When A Machine Actually Flipped State
+        if changed {
+            save_topo(&*machines)?;
+        }
     }
     // Return The Server's Clock So Uptimes Stay Right Even When A Browser's Clock Drifts
     Ok(FleetStatus {
@@ -367,10 +328,62 @@ fn arp_mac(ip: &str) -> String {
         .unwrap_or_else(|| "none".to_string())
 }
 
-// Pull SQLite From Context
+// Topology File Next To The Binary; Plain Json, 0600, Atomic Write (temp + rename)
 #[cfg(feature = "ssr")]
-fn open_sqlite() -> Result<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, ServerFnError> {
-    let rsql = use_context::<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>()
-        .ok_or_else(|| ServerFnError::new("SQLite DB Missing from Context"))?;
-    Ok(rsql)
+const TOPO_FILE: &str = "topology.json";
+
+#[cfg(feature = "ssr")]
+pub fn load_topo() -> Vec<Machine> {
+    match std::fs::read_to_string(TOPO_FILE) {
+        // Fresh Install: No File Yet
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        // An Empty File Is Treated As Fresh Too, So A Cleared File Does Not Panic The Server
+        Ok(s) if s.trim().is_empty() => Vec::new(),
+        // Writes Are Atomic (rename), So A Bad File Means Manual Editing Gone Wrong
+        Ok(s) => serde_json::from_str(&s)
+            .unwrap_or_else(|e| panic!("Failed to parse {TOPO_FILE}: {e}")),
+        Err(e) => panic!("Failed to read {TOPO_FILE}: {e}"),
+    }
+}
+
+#[cfg(feature = "ssr")]
+fn save_topo(machines: &[Machine]) -> Result<(), ServerFnError> {
+    let json = serde_json::to_string_pretty(machines).map_err(ServerFnError::new)?;
+    let tmp = format!("{TOPO_FILE}.tmp");
+    std::fs::write(&tmp, json).map_err(ServerFnError::new)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .map_err(ServerFnError::new)?;
+    std::fs::rename(&tmp, TOPO_FILE).map_err(ServerFnError::new)?;
+    Ok(())
+}
+
+// Pull Topology From Context
+#[cfg(feature = "ssr")]
+fn open_topo() -> Result<std::sync::Arc<std::sync::Mutex<Vec<Machine>>>, ServerFnError> {
+    let topo = use_context::<std::sync::Arc<std::sync::Mutex<Vec<Machine>>>>()
+        .ok_or_else(|| ServerFnError::new("Topology Missing from Context"))?;
+    Ok(topo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topology_round_trip() {
+        let m = Machine {
+            id: 2,
+            name: "King-Linux".into(),
+            ip_address: "100.95.84.75".into(),
+            mac_address: "aa:bb:cc:dd:ee:ff".into(),
+            probe_port: 22,
+            last_state_change: 0,
+            last_wake: 0,
+            last_up: 1,
+        };
+        let s = serde_json::to_string(&[m.clone()]).unwrap();
+        let v: Vec<Machine> = serde_json::from_str(&s).unwrap();
+        assert_eq!(v, vec![m]);
+    }
 }

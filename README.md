@@ -1,6 +1,6 @@
 # Daybreak
 
-A self-hosted Wake-on-LAN dashboard in a single Rust binary (which serves its built site assets from `target/site/`). Leptos web UI on top of Axum. Machine Data stored in a SQLCipher-encrypted SQLite DB.
+A self-hosted Wake-on-LAN dashboard in a single Rust binary (which serves its built site assets from `target/site/`). Leptos web UI on top of Axum. Machine data stored in a local `topology.json` file (mode 0600).
 
 ## Why it exists
 
@@ -15,7 +15,7 @@ For machines that run services that shouldn't be left on 24/7 (an AI server or a
 
 ## Building from Source
 
-- Build tools: Rust 1.85+, `rustup target add wasm32-unknown-unknown`, `cargo install cargo-leptos`, a C toolchain (SQLCipher builds from source).
+- Build tools: Rust 1.85+, `rustup target add wasm32-unknown-unknown`, `cargo install cargo-leptos`.
 
 ```sh
 git clone <repo-url> ~/projects/daybreak
@@ -27,7 +27,6 @@ cp .env.example .env
 Modify `.env` and set:
 
 - `LEPTOS_SITE_ADDR` — bind address (use `0.0.0.0` for all networks, but I would recommend binding to your tailscale ip)
-- `DB_PASSPHRASE` — encryption key for `topology.db`
 
 Run the binary, then verify it's alive:
 
@@ -40,7 +39,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080   # expect 200
 
 Run it under a service manager so it starts at boot and restarts on crash.
 
-The service runs the build in place at `/opt/daybreak` (the binary, the `target/site/` assets and `topology.db` all resolve relative to it) — copy the project there first:
+The service runs the build in place at `/opt/daybreak` (the binary, the `target/site/` assets and `topology.json` all resolve relative to it) — copy the project there first:
 
 ```sh
 cp -r ~/projects/daybreak /opt/daybreak
@@ -80,3 +79,5 @@ launchctl load ~/Library/LaunchAgents/com.yourname.daybreak.plist
 - **Machines** - simplified list with wake and delete. (for family members or partners)
 
 Status is a ping (ICMP) from the host, with a TCP port 22 probe as fallback for machines that block ping (refused connection = machine is up). Each probe logs to the journal which MAC actually answered (`arp=[saw=… want=…]`), so a router or duplicate-IP device answering for a sleeping box is easy to spot. Wake sends a 5-packet UDP magic burst to the broadcast address.
+
+The UI masks addresses for screenshots: IPs show only the last octet (`***.***.***.#`) and MACs are fully hidden. Real values live in `topology.json` and are what probing/WoL use.

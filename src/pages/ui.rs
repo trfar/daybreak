@@ -62,17 +62,40 @@ pub fn MachineHead(ms: MachineStatus) -> impl IntoView {
     }
 }
 
-// Ip And Mac Rows Shared By Both Pages
+// Screenshots Are Shared Publicly, So The Display Masks The Subnet And Mac.
+// Only The Last IPv4 Octet Is Shown; Real Values Stay In topology.json
+// And Are Still Used Server-Side For Probing And WoL.
+pub fn mask_ip(ip: &str) -> String {
+    let octets: Vec<&str> = ip.split('.').collect();
+    if octets.len() == 4 {
+        format!("***.***.***.{}", octets[3])
+    } else {
+        ip.to_string()
+    }
+}
+
+pub fn mask_mac(mac: &str) -> String {
+    let groups: Vec<&str> = mac.split(':').collect();
+    if groups.len() == 6 {
+        String::from("**:**:**:**:**:**")
+    } else {
+        mac.to_string()
+    }
+}
+
+// Ip And Mac Rows Shared By Both Pages (Masked For Screenshots)
 #[component]
 pub fn MachineRows(ms: MachineStatus) -> impl IntoView {
+    let ip = mask_ip(&ms.machine.ip_address);
+    let mac = mask_mac(&ms.machine.mac_address);
     view! {
         <div class="data-row">
             <span class="data-key">"IP"</span>
-            <span class="data-val hot">{ms.machine.ip_address}</span>
+            <span class="data-val hot">{ip}</span>
         </div>
         <div class="data-row">
             <span class="data-key">"MAC"</span>
-            <span class="data-val">{ms.machine.mac_address}</span>
+            <span class="data-val">{mac}</span>
         </div>
     }
 }
@@ -113,5 +136,19 @@ pub fn Toast(toast: ReadSignal<Option<(String, bool)>>) -> impl IntoView {
                 view! { <div class=cls>{msg}</div> }
             }}
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_hide_subnet_and_mac() {
+        assert_eq!(mask_ip("192.168.1.10"), "***.***.***.10");
+        assert_eq!(mask_ip("100.95.84.75"), "***.***.***.75");
+        assert_eq!(mask_ip("not-an-ip"), "not-an-ip");
+        assert_eq!(mask_mac("aa:bb:cc:dd:ee:ff"), "**:**:**:**:**:**");
+        assert_eq!(mask_mac("zz"), "zz");
     }
 }

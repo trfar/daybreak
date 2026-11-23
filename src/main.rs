@@ -8,50 +8,15 @@ async fn main() {
     use leptos_axum::{LeptosRoutes, generate_route_list};
     use std::sync::{Arc, Mutex};
 
-    // Getting Env Vars (IP & Port)
-    let (site_addr, passphrase) = get_env_vars().unwrap();
+    // Getting Env Var (IP & Port)
+    let site_addr = get_env_vars().unwrap();
     let addr: std::net::SocketAddr = site_addr.parse().unwrap();
 
-    // Init SQLite DB on Startup
-    let rsql = rusqlite::Connection::open("topology.db").expect("Failed to Open SQLite DB");
-    rsql.pragma_update(None, "key", passphrase).unwrap();
-    rsql.execute(
-        "CREATE TABLE IF NOT EXISTS machines (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            ip_address TEXT NOT NULL,
-            mac_address TEXT NOT NULL,
-            probe_port INTEGER NOT NULL DEFAULT 22,
-            last_up INTEGER NOT NULL DEFAULT 0,
-            last_state_change INTEGER NOT NULL DEFAULT 0,
-            last_wake INTEGER NOT NULL DEFAULT 0
-        )",
-        [],
-    )
-    .unwrap();
+    // Load Machine Topology From Json (Fresh Installs Start With An Empty List)
+    let topo = daybreak::server::load_topo();
 
-    // Add New Columns To Existing Databases
-    for (col, def) in [
-        ("probe_port", "INTEGER NOT NULL DEFAULT 22"),
-        ("last_up", "INTEGER NOT NULL DEFAULT 0"),
-        ("last_state_change", "INTEGER NOT NULL DEFAULT 0"),
-        ("last_wake", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        let have: i64 = rsql
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('machines') WHERE name = ?1",
-                [col],
-                |r| r.get(0),
-            )
-            .unwrap();
-        if have == 0 {
-            rsql.execute(&format!("ALTER TABLE machines ADD COLUMN {col} {def}"), [])
-                .unwrap();
-        }
-    }
-
-    // Wrapping Sqlite DB in Arc<Mutex> to Pass it Along Multiple Threads
-    let db = Arc::new(Mutex::new(rsql));
+    // Wrapping Topology In Arc<Mutex> To Pass It Along Multiple Threads
+    let topo = Arc::new(Mutex::new(topo));
 
     // Reading Package Metadata in Cargo.toml
     let conf = get_configuration(None).unwrap();
@@ -86,7 +51,7 @@ async fn main() {
             &leptos_options,
             routes,
             {
-                move || provide_context(db.clone()) // makes it available to server functions
+                move || provide_context(topo.clone()) // makes it available to server functions
             },
             {
                 let leptos_options = leptos_options.clone();
