@@ -110,7 +110,7 @@ pub async fn new_machine(
     // 22 Is The Default Probe Port For New Machines
     let ip = ip_address;
     let mac = mac_address;
-    let up = tokio::task::spawn_blocking(move || probe_alive(&ip, 22, &mac))
+    let up = tokio::task::spawn_blocking(move || probe_up(&ip, 22, &mac))
         .await
         .unwrap_or(false);
     if up {
@@ -221,7 +221,7 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
                 m.last_up,
             );
             tokio::task::spawn_blocking(move || {
-                let up = probe_alive(&ip, port as u16, &mac);
+                let up = probe_up(&ip, port as u16, &mac);
                 (id, last_up, up)
             })
         })
@@ -291,11 +291,24 @@ fn probe_alive(ip: &str, port: u16, want_mac: &str) -> bool {
     up
 }
 
-// Icmp Echo Via System Ping; Two Packets So One Lost Frame Does Not Read As Down
+// Probe With One Retry: A Cold Tailscale/WireGuard Path Drops The First Bursts,
+// And A Single Miss On A 10s Poll Would Show A Booted Machine As Down For ~15s
+#[cfg(feature = "ssr")]
+fn probe_up(ip: &str, port: u16, mac: &str) -> bool {
+    probe_alive(ip, port, mac)
+        || {
+            std::thread::sleep(Duration::from_secs(1));
+            probe_alive(ip, port, mac)
+        }
+}
+
+// Icmp Echo Via System Ping. Three Quick Packets With A 1s Reply Deadline:
+// Without -W, Iputils Waits ~11s After The Last Packet When Nothing Replies,
+// Which Stalls Every Failed Check Far Longer Than The 10s Ui Poll
 #[cfg(feature = "ssr")]
 fn ping_ok(ip: &str) -> bool {
     std::process::Command::new("ping")
-        .args(["-c", "2", ip])
+        .args(["-c", "3", "-W", "1", "-i", "0.25", ip])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
