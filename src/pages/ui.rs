@@ -68,7 +68,9 @@ pub fn MachineHead(ms: MachineStatus) -> impl IntoView {
 pub fn mask_ip(ip: &str) -> String {
     let octets: Vec<&str> = ip.split('.').collect();
     if octets.len() == 4 {
-        format!("***.***.***.{}", octets[3])
+        // Bullets, Not Asterisks: The Mono Font Draws * High Like A Superscript,
+        // Which Reads As Misaligned Next To The Baseline Dots And Digits
+        format!("•••.•••.•••.{}", octets[3])
     } else {
         ip.to_string()
     }
@@ -77,7 +79,7 @@ pub fn mask_ip(ip: &str) -> String {
 pub fn mask_mac(mac: &str) -> String {
     let groups: Vec<&str> = mac.split(':').collect();
     if groups.len() == 6 {
-        String::from("**:**:**:**:**:**")
+        String::from("••:••:••:••:••:••")
     } else {
         mac.to_string()
     }
@@ -145,10 +147,10 @@ mod tests {
 
     #[test]
     fn masks_hide_subnet_and_mac() {
-        assert_eq!(mask_ip("192.168.1.10"), "***.***.***.10");
-        assert_eq!(mask_ip("100.95.84.75"), "***.***.***.75");
+        assert_eq!(mask_ip("192.168.1.10"), "•••.•••.•••.10");
+        assert_eq!(mask_ip("100.95.84.75"), "•••.•••.•••.75");
         assert_eq!(mask_ip("not-an-ip"), "not-an-ip");
-        assert_eq!(mask_mac("aa:bb:cc:dd:ee:ff"), "**:**:**:**:**:**");
+        assert_eq!(mask_mac("aa:bb:cc:dd:ee:ff"), "••:••:••:••:••:••");
         assert_eq!(mask_mac("zz"), "zz");
     }
 }
