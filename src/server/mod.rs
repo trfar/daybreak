@@ -14,7 +14,6 @@ pub struct Machine {
     pub ip_address: String,
     pub mac_address: String,
     pub probe_port: i32,
-    pub last_state_change: i64,
     pub last_wake: i64,
     pub last_up: i64,
 }
@@ -57,16 +56,6 @@ pub fn valid_mac(m: &str) -> bool {
             .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-// Fetch All Machines
-#[server(name = GetMachine, prefix = "/api", endpoint = "get_machines")]
-pub async fn get_machines() -> Result<Vec<Machine>, ServerFnError> {
-    let topo = open_topo()?;
-    Ok(topo
-        .lock()
-        .map_err(|_| ServerFnError::new("Topology Lock Error"))?
-        .clone())
-}
-
 // Insert A Machine, Then Probe It So The First Render Has Real State
 #[server(name = NewMachine, prefix = "/api", endpoint = "new_machine")]
 pub async fn new_machine(
@@ -99,7 +88,6 @@ pub async fn new_machine(
             ip_address: ip_address.clone(),
             mac_address: mac_address.clone(),
             probe_port: 22,
-            last_state_change: 0,
             last_wake: 0,
             last_up: 0,
         });
@@ -110,17 +98,18 @@ pub async fn new_machine(
     // 22 Is The Default Probe Port For New Machines
     let ip = ip_address;
     let mac = mac_address;
-    let up = tokio::task::spawn_blocking(move || probe_up(&ip, 22, &mac))
+    let (up, diag) = tokio::task::spawn_blocking(move || probe_up(&ip, 22, &mac))
         .await
-        .unwrap_or(false);
+        .unwrap_or((false, String::new()));
     if up {
+        // One Diagnostic Line Per Machine-Add (Not Per Poll)
+        eprintln!("[probe] {diag} => UP");
         let mut machines = topo
             .lock()
             .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
         // Backdate So A Machine Found Up Does Not Read As Just Booted
         if let Some(m) = machines.iter_mut().find(|m| m.id == id) {
             m.last_up = 1;
-            m.last_state_change = now_secs().saturating_sub(30);
             save_topo(&*machines)?;
         }
     }
@@ -221,8 +210,8 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
                 m.last_up,
             );
             tokio::task::spawn_blocking(move || {
-                let up = probe_up(&ip, port as u16, &mac);
-                (id, last_up, up)
+                let (up, diag) = probe_up(&ip, port as u16, &mac);
+                (id, last_up, up, diag)
             })
         })
         .collect();
@@ -242,15 +231,19 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
             .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
         let mut changed = false;
         for m in machines.iter_mut() {
-            let up = results
+            let (up, diag) = results
                 .iter()
                 .find(|r| r.0 == m.id)
-                .map(|r| r.2)
-                .unwrap_or(false);
+                .map(|r| (r.2, r.3.as_str()))
+                .unwrap_or((false, ""));
             if up as i64 != m.last_up {
                 m.last_up = up as i64;
-                m.last_state_change = now;
                 changed = true;
+                // Log Only On State Flips; A 10s Poll Must Not Flood The Journal
+                eprintln!(
+                    "[probe] {diag} => {}",
+                    if up { "UP" } else { "DOWN" }
+                );
             }
             status.push(MachineStatus { machine: m.clone(), up });
         }
@@ -266,17 +259,17 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
     })
 }
 
-// Liveness Probe: Ping First, Tcp Fallback, Arp Logged For Diagnostics
+// Liveness Probe: Ping First, Tcp Fallback, Arp Diagnostics Returned To The Caller
 // Runs Only While A Browser Polls (check_machines) — There Is No Background Loop
 #[cfg(feature = "ssr")]
-fn probe_alive(ip: &str, port: u16, want_mac: &str) -> bool {
+fn probe_alive(ip: &str, port: u16, want_mac: &str) -> (bool, String) {
     let ping = ping_ok(ip);
     // Skip Tcp When Ping Already Proved The Host Up (The Old Binary Logged It As "-")
     let tcp = if ping { None } else { Some(tcp_ok(ip, port)) };
     let up = ping || tcp.unwrap_or(false);
     // Arp Is Diagnostic Only: A Stale Entry Must Not Rescue A Silent Host
-    eprintln!(
-        "[probe] {} ping={} tcp={} arp=[saw={} want={}] => {}",
+    let diag = format!(
+        "{} ping={} tcp={} arp=[saw={} want{}]",
         ip,
         if ping { "Y" } else { "N" },
         match tcp {
@@ -285,21 +278,21 @@ fn probe_alive(ip: &str, port: u16, want_mac: &str) -> bool {
             None => "-",
         },
         arp_mac(ip),
-        want_mac,
-        if up { "UP" } else { "DOWN" }
+        want_mac
     );
-    up
+    (up, diag)
 }
 
 // Probe With One Retry: A Cold Tailscale/WireGuard Path Drops The First Bursts,
 // And A Single Miss On A 10s Poll Would Show A Booted Machine As Down For ~15s
 #[cfg(feature = "ssr")]
-fn probe_up(ip: &str, port: u16, mac: &str) -> bool {
+fn probe_up(ip: &str, port: u16, mac: &str) -> (bool, String) {
+    let (up, diag) = probe_alive(ip, port, mac);
+    if up {
+        return (up, diag);
+    }
+    std::thread::sleep(Duration::from_secs(1));
     probe_alive(ip, port, mac)
-        || {
-            std::thread::sleep(Duration::from_secs(1));
-            probe_alive(ip, port, mac)
-        }
 }
 
 // Icmp Echo Via System Ping. Three Quick Packets With A 1s Reply Deadline:
@@ -391,7 +384,6 @@ mod tests {
             ip_address: "100.95.84.75".into(),
             mac_address: "aa:bb:cc:dd:ee:ff".into(),
             probe_port: 22,
-            last_state_change: 0,
             last_wake: 0,
             last_up: 1,
         };

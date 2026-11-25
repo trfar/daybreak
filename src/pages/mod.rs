@@ -1,7 +1,7 @@
-pub mod core_page;
-pub mod settings_page;
+pub mod fleet_page;
+pub mod machines_page;
 pub mod ui;
 
-pub use core_page::{CorePage, CorePageProps};
-pub use settings_page::{SettingsPage, SettingsPageProps};
+pub use fleet_page::{FleetPage, FleetPageProps};
+pub use machines_page::{MachinesPage, MachinesPageProps};
 pub use ui::Toast;

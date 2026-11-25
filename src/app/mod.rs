@@ -7,7 +7,7 @@ use leptos_router::{
     components::{A, Route, Router, Routes},
 };
 
-use crate::pages::{CorePage, CorePageProps, SettingsPage, SettingsPageProps};
+use crate::pages::{FleetPage, FleetPageProps, MachinesPage, MachinesPageProps};
 use crate::pages::ui::refresh;
 use crate::server::MachineStatus;
 
@@ -57,11 +57,11 @@ pub fn App() -> impl IntoView {
     let r2 = do_refresh.clone();
     let machines_view = move || {
         let r = r1.clone();
-        SettingsPage(SettingsPageProps { machines, refresh: r })
+        MachinesPage(MachinesPageProps { machines, refresh: r })
     };
     let fleet_view = move || {
         let r = r2.clone();
-        CorePage(CorePageProps { machines, checked_at, refresh: r })
+        FleetPage(FleetPageProps { machines, checked_at, refresh: r })
     };
 
     view! {

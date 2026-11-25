@@ -5,9 +5,9 @@ use std::net::Ipv4Addr;
 use crate::pages::ui::{fmt_age, later, MachineHead, MachineRows, Toast, wake_label, wake_machine};
 use crate::server::{new_machine, valid_mac, MachineStatus};
 
-// Fleet Page - Detailed Machine Cards Plus Machine Setup
+// Fleet Page - Detailed Machine Cards Plus Machine Setup (Lives At /settings)
 #[component]
-pub fn CorePage(
+pub fn FleetPage(
     machines: ReadSignal<Vec<MachineStatus>>,
     checked_at: ReadSignal<i64>,
     refresh: Callback<()>,

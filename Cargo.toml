@@ -1,6 +1,6 @@
 [package]
 name = "daybreak"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 
 [lib]
@@ -57,8 +57,6 @@ style-file = "style/main.scss"
 assets-dir = "public"
 site-addr = "127.0.0.1:1031"
 reload-port = 1050
-end2end-cmd = "npx playwright test"
-end2end-dir = "end2end"
 browserquery = "defaults"
 env = "DEV"
 bin-features = ["ssr"]

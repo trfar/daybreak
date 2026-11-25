@@ -4,9 +4,9 @@ use leptos::task::spawn;
 use crate::pages::ui::{later, MachineHead, MachineRows, Toast, wake_label, wake_machine};
 use crate::server::{del_machine, MachineStatus};
 
-// Machines Page - Compact Cards With Wake And Delete, Fed By Shared Fleet State
+// Machines Page - Compact Cards With Wake And Delete, Fed By Shared Fleet State (Lives At /)
 #[component]
-pub fn SettingsPage(
+pub fn MachinesPage(
     machines: ReadSignal<Vec<MachineStatus>>,
     refresh: Callback<()>,
 ) -> impl IntoView {
