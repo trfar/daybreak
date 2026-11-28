@@ -9,8 +9,10 @@ async fn main() {
     use std::sync::{Arc, Mutex};
 
     // Getting Env Var (IP & Port)
-    let site_addr = get_env_vars().unwrap();
-    let addr: std::net::SocketAddr = site_addr.parse().unwrap();
+    let site_addr = get_env_vars().expect("failed to read IP/port env vars");
+    let addr: std::net::SocketAddr = site_addr
+        .parse()
+        .expect("IP/port env vars are not a valid socket address");
 
     // Load Machine Topology From Json (Fresh Installs Start With An Empty List)
     let topo = daybreak::server::load_topo();

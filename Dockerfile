@@ -5,16 +5,6 @@
 #     -v daybreak:/opt/daybreak \
 #     -p 8080:8080 daybreak
 #
-# Notes:
-# - A .env file must exist: main.rs calls dotenvy, which panics if none is
-#   found. The image ships the .env.example contents.
-# - A fresh named volume at /opt/daybreak is seeded from the image on first
-#   use (binary + target/site + .env), and topology.json persists inside it.
-#   After upgrading the image, a seeded volume still holds the OLD binary —
-#   recreate the volume (or re-copy the new files in) to pick up the update.
-
-# Toolchain matches the one this project is developed with (rustc 1.99.1,
-# cargo-leptos 0.3.11). Pure-Rust deps, so no C toolchain is needed.
 FROM rust:1.99.1-alpine AS build
 RUN rustup target add wasm32-unknown-unknown \
  && cargo install cargo-leptos --version 0.3.11
@@ -24,15 +14,18 @@ COPY . .
 RUN cargo leptos build --release
 
 FROM alpine:3.24
-# ping(1) is used for machine liveness checks (with a TCP fallback)
 RUN apk add --no-cache iputils
 
-# Runs in place, like the systemd setup in the README: topology.json and
-# target/site are resolved relative to the working directory.
-WORKDIR /opt/daybreak
-COPY --from=build /build/target/release/daybreak /opt/daybreak/daybreak
-COPY --from=build /build/target/site /opt/daybreak/target/site
-COPY --from=build /build/.env.example /opt/daybreak/.env
+# App files live outside the data directory
+COPY --from=build /build/target/release/daybreak /usr/local/bin/daybreak
+COPY --from=build /build/target/site /usr/local/share/daybreak/site
+
+# Leptos reads this at runtime, so the site no longer has to sit in the working dir
+ENV LEPTOS_SITE_ROOT=/usr/local/share/daybreak/site
+ENV LEPTOS_SITE_ADDR="0.0.0.0:8080"
+
+WORKDIR /data
+VOLUME /data
 
 EXPOSE 8080
-CMD ["./daybreak"]
+CMD ["daybreak"]
