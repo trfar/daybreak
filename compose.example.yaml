@@ -1,16 +1,10 @@
 # Example: cp compose.example.yaml docker-compose.yaml
-# Replace YOURNAME with your GitHub username (must match the repo).
 services:
   daybreak:
-    image: ghcr.io/YOURNAME/daybreak:latest
+    image: ghcr.io/trfar/daybreak:latest
     container_name: daybreak
     ports:
       - "8080:8080"
     volumes:
-      # A fresh volume is seeded from the image on first use. After upgrading
-      # the image the volume still holds the OLD binary — recreate it.
-      - daybreak:/opt/daybreak
+      - ./data/topology.json:/opt/daybreak/topology.json
     restart: unless-stopped
-
-volumes:
-  daybreak:
