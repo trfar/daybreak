@@ -18,10 +18,12 @@ services:
   daybreak:
     image: ghcr.io/trfar/daybreak:latest
     container_name: daybreak
+    environment:
+      - LEPTOS_SITE_ADDR=0.0.0.0:8080
     ports:
-      - "8080:8080"
+      - "1032:8080"
     volumes:
-      - daybreak:/opt/daybreak
+      - /opt/stacks/daybreak:/data
     restart: unless-stopped
 ```
 
