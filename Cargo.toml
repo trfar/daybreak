@@ -21,6 +21,9 @@ serde = "1.0.229"
 serde_json = "1.0"
 
 [features]
+# The binary is always server-side; default keeps `cargo test`/`build`/`clippy`
+# working without flags. cargo-leptos passes --no-default-features explicitly.
+default = ["ssr"]
 hydrate = [
     "leptos/hydrate",
     "dep:console_error_panic_hook",

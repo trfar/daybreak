@@ -25,7 +25,7 @@ pub fn MachinesPage(
                 set_confirm_id.set(None);
                 let (t, r2) = (set_toast, r);
                 spawn(async move {
-                    let ok = matches!(del_machine(id as i32).await, Ok(()));
+                    let ok = matches!(del_machine(id).await, Ok(()));
                     t.set(Some(if ok {
                         (String::from("Machine Removed"), false)
                     } else {

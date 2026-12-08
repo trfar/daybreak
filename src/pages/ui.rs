@@ -18,7 +18,7 @@ pub fn refresh(m: WriteSignal<Vec<MachineStatus>>, c: WriteSignal<i64>) {
 pub fn wake_machine(id: i64, set_wake_id: WriteSignal<Option<i64>>, set_toast: WriteSignal<Option<(String, bool)>>) {
     set_wake_id.set(Some(id));
     spawn(async move {
-        let (note, err) = match wol_machine(id as i32).await {
+        let (note, err) = match wol_machine(id).await {
             Ok(o) => (o.note, !o.sent),
             Err(e) => (format!("Wake Failed {e}"), true),
         };
@@ -152,5 +152,19 @@ mod tests {
         assert_eq!(mask_ip("not-an-ip"), "not-an-ip");
         assert_eq!(mask_mac("aa:bb:cc:dd:ee:ff"), "••:••:••:••:••:••");
         assert_eq!(mask_mac("zz"), "zz");
+    }
+
+    #[test]
+    fn age_boundaries() {
+        assert_eq!(fmt_age(0), "Now");
+        assert_eq!(fmt_age(-5), "Now"); // Clock skew must not render negative ages
+        assert_eq!(fmt_age(1), "1s ago");
+        assert_eq!(fmt_age(59), "59s ago");
+        assert_eq!(fmt_age(60), "1m ago");
+        assert_eq!(fmt_age(3599), "59m ago");
+        assert_eq!(fmt_age(3600), "1h ago");
+        assert_eq!(fmt_age(86399), "23h ago");
+        assert_eq!(fmt_age(86400), "1d ago");
+        assert_eq!(fmt_age(172800), "2d ago");
     }
 }

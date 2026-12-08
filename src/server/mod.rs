@@ -13,10 +13,13 @@ pub struct Machine {
     pub name: String,
     pub ip_address: String,
     pub mac_address: String,
-    pub probe_port: i32,
     pub last_wake: i64,
     pub last_up: i64,
 }
+
+// TCP Fallback Probe Port. Fixed At 22: Old topology.json Files May Carry A
+// `probe_port` Field, Which serde Ignores On Load And Drops On The Next Save.
+const PROBE_PORT: u16 = 22;
 
 // Machine With Live Probe State
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -87,7 +90,6 @@ pub async fn new_machine(
             name,
             ip_address: ip_address.clone(),
             mac_address: mac_address.clone(),
-            probe_port: 22,
             last_wake: 0,
             last_up: 0,
         });
@@ -95,10 +97,9 @@ pub async fn new_machine(
         id
     };
     // Probe Off The Runtime Thread, And Without Holding The Topology Lock
-    // 22 Is The Default Probe Port For New Machines
     let ip = ip_address;
     let mac = mac_address;
-    let (up, diag) = tokio::task::spawn_blocking(move || probe_up(&ip, 22, &mac))
+    let (up, diag) = tokio::task::spawn_blocking(move || probe_up(&ip, &mac))
         .await
         .unwrap_or((false, String::new()));
     if up {
@@ -118,13 +119,13 @@ pub async fn new_machine(
 
 // Delete A Machine
 #[server(name = DelMachine, prefix = "/api", endpoint = "del_machine")]
-pub async fn del_machine(id: i32) -> Result<(), ServerFnError> {
+pub async fn del_machine(id: i64) -> Result<(), ServerFnError> {
     let topo = open_topo()?;
     let mut machines = topo
         .lock()
         .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
     let len = machines.len();
-    machines.retain(|m| m.id != id as i64);
+    machines.retain(|m| m.id != id);
     if machines.len() != len {
         save_topo(&*machines)?;
     }
@@ -133,7 +134,7 @@ pub async fn del_machine(id: i32) -> Result<(), ServerFnError> {
 
 // Send Wake On Lan Magic Packets To A Machine
 #[server(name = WolMachine, prefix = "/api", endpoint = "wol_machine")]
-pub async fn wol_machine(id: i32) -> Result<WolOutcome, ServerFnError> {
+pub async fn wol_machine(id: i64) -> Result<WolOutcome, ServerFnError> {
     let topo = open_topo()?;
     let (name, mac) = {
         let machines = topo
@@ -141,7 +142,7 @@ pub async fn wol_machine(id: i32) -> Result<WolOutcome, ServerFnError> {
             .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
         let m = machines
             .iter()
-            .find(|m| m.id == id as i64)
+            .find(|m| m.id == id)
             .ok_or_else(|| ServerFnError::new("Machine Not Found"))?;
         (m.name.clone(), m.mac_address.clone())
     };
@@ -167,19 +168,20 @@ pub async fn wol_machine(id: i32) -> Result<WolOutcome, ServerFnError> {
     }
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(ServerFnError::new)?;
     sock.set_broadcast(true).map_err(ServerFnError::new)?;
-    // TODO(train): Burst Count And Interval Are Tuned For Home Nics
+    // Five Packets At 100ms: Tuned For Home NICs And Switches That Drop The
+    // First Burst On A Cold Wake Path. Sent To The Limited Broadcast Address;
+    // Some Switches Want The Subnet-Directed Broadcast Instead, And Multi-NIC
+    // Hosts Should Bind The Socket To The Interface That Routes To The Target.
     for _ in 0..5 {
-        // TODO(train): Limited Broadcast 255.255.255.255 Port 9; Some Switches Want The Subnet Broadcast Instead
         sock.send_to(&packet, "255.255.255.255:9")
             .map_err(ServerFnError::new)?;
-        // TODO(train): Multi-Nic - Bind The Socket To The Interface That Routes To The Target Subnet
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     {
         let mut machines = topo
             .lock()
             .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
-        if let Some(m) = machines.iter_mut().find(|m| m.id == id as i64) {
+        if let Some(m) = machines.iter_mut().find(|m| m.id == id) {
             m.last_wake = now_secs();
             save_topo(&*machines)?;
         }
@@ -202,15 +204,14 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
     let handles: Vec<_> = machines
         .iter()
         .map(|m| {
-            let (id, ip, mac, port, last_up) = (
+            let (id, ip, mac, last_up) = (
                 m.id,
                 m.ip_address.clone(),
                 m.mac_address.clone(),
-                m.probe_port,
                 m.last_up,
             );
             tokio::task::spawn_blocking(move || {
-                let (up, diag) = probe_up(&ip, port as u16, &mac);
+                let (up, diag) = probe_up(&ip, &mac);
                 (id, last_up, up, diag)
             })
         })
@@ -262,10 +263,10 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
 // Liveness Probe: Ping First, Tcp Fallback, Arp Diagnostics Returned To The Caller
 // Runs Only While A Browser Polls (check_machines) — There Is No Background Loop
 #[cfg(feature = "ssr")]
-fn probe_alive(ip: &str, port: u16, want_mac: &str) -> (bool, String) {
+fn probe_alive(ip: &str, want_mac: &str) -> (bool, String) {
     let ping = ping_ok(ip);
     // Skip Tcp When Ping Already Proved The Host Up (The Old Binary Logged It As "-")
-    let tcp = if ping { None } else { Some(tcp_ok(ip, port)) };
+    let tcp = if ping { None } else { Some(tcp_ok(ip, PROBE_PORT)) };
     let up = ping || tcp.unwrap_or(false);
     // Arp Is Diagnostic Only: A Stale Entry Must Not Rescue A Silent Host
     let diag = format!(
@@ -286,13 +287,13 @@ fn probe_alive(ip: &str, port: u16, want_mac: &str) -> (bool, String) {
 // Probe With One Retry: A Cold Tailscale/WireGuard Path Drops The First Bursts,
 // And A Single Miss On A 10s Poll Would Show A Booted Machine As Down For ~15s
 #[cfg(feature = "ssr")]
-fn probe_up(ip: &str, port: u16, mac: &str) -> (bool, String) {
-    let (up, diag) = probe_alive(ip, port, mac);
+fn probe_up(ip: &str, mac: &str) -> (bool, String) {
+    let (up, diag) = probe_alive(ip, mac);
     if up {
         return (up, diag);
     }
     std::thread::sleep(Duration::from_secs(1));
-    probe_alive(ip, port, mac)
+    probe_alive(ip, mac)
 }
 
 // Icmp Echo Via System Ping. Three Quick Packets With A 1s Reply Deadline:
@@ -383,12 +384,33 @@ mod tests {
             name: "King-Linux".into(),
             ip_address: "100.95.84.75".into(),
             mac_address: "aa:bb:cc:dd:ee:ff".into(),
-            probe_port: 22,
             last_wake: 0,
             last_up: 1,
         };
         let s = serde_json::to_string(&[m.clone()]).unwrap();
         let v: Vec<Machine> = serde_json::from_str(&s).unwrap();
         assert_eq!(v, vec![m]);
+    }
+
+    // Old Files Carry A probe_port Field (And May Lack None); serde Must Ignore
+    // Unknown Fields So An Upgrade Never Bricks An Existing topology.json
+    #[test]
+    fn legacy_topology_still_loads() {
+        let s = r#"[{"id":1,"name":"old","ip_address":"192.168.1.5","mac_address":"aa:bb:cc:dd:ee:ff","probe_port":22,"last_wake":0,"last_up":0}]"#;
+        let v: Vec<Machine> = serde_json::from_str(s).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].name, "old");
+    }
+
+    #[test]
+    fn mac_validation_edges() {
+        assert!(valid_mac("aa:bb:cc:dd:ee:ff"));
+        assert!(valid_mac("AA:BB:CC:DD:EE:FF"));
+        assert!(!valid_mac(""));
+        assert!(!valid_mac("aa:bb:cc:dd:ee")); // 5 groups
+        assert!(!valid_mac("aa:bb:cc:dd:ee:ff:00")); // 7 groups
+        assert!(!valid_mac("a:bb:cc:dd:ee:ff")); // 1-char group
+        assert!(!valid_mac("aa:bb:cc:dd:ee:gg")); // non-hex
+        assert!(!valid_mac("aa-bb-cc-dd-ee-ff")); // wrong separator
     }
 }

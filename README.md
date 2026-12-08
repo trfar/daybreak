@@ -40,7 +40,7 @@ cp .env.example .env
 
 Modify `.env` and set:
 
-- `LEPTOS_SITE_ADDR` — bind address (use `0.0.0.0` for all networks, but I would recommend binding to your tailscale ip)
+- `LEPTOS_SITE_ADDR` — bind address. The default `127.0.0.1:8080` keeps the dashboard local. To reach it from other devices, bind to your Tailscale IP (recommended) — the API has no authentication, so `0.0.0.0` would expose it to everyone on the LAN.
 
 Run the binary, then verify it's alive:
 
