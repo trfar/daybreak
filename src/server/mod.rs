@@ -35,6 +35,28 @@ pub struct FleetStatus {
     pub machines: Vec<MachineStatus>,
 }
 
+// Server-Side Cache Of The Last Completed Probe Round. check_machines Serves
+// It Instantly; A Missing Or Stale Entry Starts A Background Round Instead Of
+// Making The Browser Wait On The Slowest Probe (A Down Machine Can Take ~8s
+// With Its Retry). Shared Through Context As Arc<Mutex<FleetCache>>.
+#[cfg(feature = "ssr")]
+#[derive(Default)]
+pub struct FleetCache {
+    pub status: Option<FleetStatus>,
+    pub probing: bool,
+}
+
+// A Cached Round Is Served As-Is Until It's This Old. Set Just Under The 10s
+// Client Poll So Every Poll Refreshes, While Bursts From Several Tabs Still
+// Share One Round Via The probing Flag.
+#[cfg(feature = "ssr")]
+const CACHE_TTL_SECS: i64 = 8;
+
+#[cfg(feature = "ssr")]
+fn status_is_fresh(fs: &FleetStatus, now: i64) -> bool {
+    now.saturating_sub(fs.now) < CACHE_TTL_SECS
+}
+
 // Wake On Lan Result
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WolOutcome {
@@ -114,6 +136,21 @@ pub async fn new_machine(
             save_topo(&*machines)?;
         }
     }
+    // Upsert Into The Warm Cache So The Immediate Post-Add Refresh (The Ui
+    // Calls One) Shows The New Machine Without Waiting For A Full Round. A
+    // Missing Cache Is Not An Error: The Next Round Reconciles Anyway.
+    if let Ok(cache) = open_cache()
+        && let Ok(mut c) = cache.lock()
+        && let Ok(machines) = topo.lock()
+        && let Some(fs) = &mut c.status
+        && let Some(m) = machines.iter().find(|m| m.id == id)
+    {
+        fs.machines.retain(|ms| ms.machine.id != id);
+        fs.machines.push(MachineStatus {
+            machine: m.clone(),
+            up,
+        });
+    }
     Ok(())
 }
 
@@ -121,13 +158,26 @@ pub async fn new_machine(
 #[server(name = DelMachine, prefix = "/api", endpoint = "del_machine")]
 pub async fn del_machine(id: i64) -> Result<(), ServerFnError> {
     let topo = open_topo()?;
-    let mut machines = topo
-        .lock()
-        .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
-    let len = machines.len();
-    machines.retain(|m| m.id != id);
-    if machines.len() != len {
-        save_topo(&*machines)?;
+    let removed = {
+        let mut machines = topo
+            .lock()
+            .map_err(|_| ServerFnError::new("Topology Lock Error"))?;
+        let len = machines.len();
+        machines.retain(|m| m.id != id);
+        let removed = machines.len() != len;
+        if removed {
+            save_topo(&*machines)?;
+        }
+        removed
+    };
+    // Keep The Warm Cache Consistent So The Next Poll Drops It Immediately.
+    // A Missing Cache Is Fine: The Next Round Reconciles Anyway.
+    if removed
+        && let Ok(cache) = open_cache()
+        && let Ok(mut c) = cache.lock()
+        && let Some(fs) = &mut c.status
+    {
+        fs.machines.retain(|ms| ms.machine.id != id);
     }
     Ok(())
 }
@@ -192,10 +242,42 @@ pub async fn wol_machine(id: i64) -> Result<WolOutcome, ServerFnError> {
     })
 }
 
-// Probe All Machines In Parallel And Track State Changes
+// Serve The Fleet Status From The Server-Side Cache So No Browser Ever Waits
+// On Probes. A Missing Or Stale Entry Starts One Deduplicated Background
+// Round; The 10s Client Poll Picks The Fresh Result Up On Its Next Tick.
 #[server(name = CheckMachines, prefix = "/api", endpoint = "check_machines")]
 pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
     let topo = open_topo()?;
+    let cache = open_cache()?;
+    {
+        let c = cache
+            .lock()
+            .map_err(|_| ServerFnError::new("Fleet Cache Lock Error"))?;
+        if let Some(fs) = &c.status
+            && status_is_fresh(fs, now_secs())
+        {
+            return Ok(fs.clone());
+        }
+    }
+    spawn_probe_round(topo, cache.clone());
+    let c = cache
+        .lock()
+        .map_err(|_| ServerFnError::new("Fleet Cache Lock Error"))?;
+    // Cold Cache (Just Booted, Round Still Running): The Empty Fleet Clears
+    // On Its Own Once The Round Lands, One Poll Cycle Later At The Latest.
+    Ok(c.status.clone().unwrap_or(FleetStatus {
+        now: now_secs(),
+        machines: Vec::new(),
+    }))
+}
+
+// One Full Probe Round: Ping/Tcp/Arp Every Machine In Parallel, Record
+// Flips, Persist The Topology Only When Something Actually Changed. Runs On
+// A Background Task; Its Result Lands In The Fleet Cache.
+#[cfg(feature = "ssr")]
+async fn run_probe_round(
+    topo: std::sync::Arc<std::sync::Mutex<Vec<Machine>>>,
+) -> Result<FleetStatus, ServerFnError> {
     let machines = topo
         .lock()
         .map_err(|_| ServerFnError::new("Topology Lock Error"))?
@@ -223,7 +305,7 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
                 .map_err(|_| ServerFnError::new("Probe Task Join Error"))?,
         );
     }
-    // Record State Changes And Return Fresh State
+    // Record State Changes And Build The Round's Result
     let now = now_secs();
     let mut status = Vec::new();
     {
@@ -254,14 +336,43 @@ pub async fn check_machines() -> Result<FleetStatus, ServerFnError> {
         }
     }
     // Return The Server's Clock So Uptimes Stay Right Even When A Browser's Clock Drifts
-    Ok(FleetStatus {
-        now,
-        machines: status,
-    })
+    Ok(FleetStatus { now, machines: status })
+}
+
+// Start One Probe Round If None Is Already Running; Returns At Once And
+// Lands The Result In The Cache When The Round Finishes (~1-8s). A Failed
+// Round Keeps The Previous Status And Clears The Guard So The Next Poll
+// Retries.
+#[cfg(feature = "ssr")]
+pub fn spawn_probe_round(
+    topo: std::sync::Arc<std::sync::Mutex<Vec<Machine>>>,
+    cache: std::sync::Arc<std::sync::Mutex<FleetCache>>,
+) {
+    {
+        // Claim The Guard Before Spawning So Concurrent Polls Share One Round
+        let mut c = match cache.lock() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        if c.probing {
+            return;
+        }
+        c.probing = true;
+    }
+    tokio::spawn(async move {
+        let round = run_probe_round(topo).await;
+        if let Ok(mut c) = cache.lock() {
+            if let Ok(fs) = round {
+                c.status = Some(fs);
+            }
+            c.probing = false;
+        }
+    });
 }
 
 // Liveness Probe: Ping First, Tcp Fallback, Arp Diagnostics Returned To The Caller
-// Runs Only While A Browser Polls (check_machines) — There Is No Background Loop
+// Runs Inside Probe Rounds Started By spawn_probe_round (Boot Warmup And
+// Stale Polls From check_machines)
 #[cfg(feature = "ssr")]
 fn probe_alive(ip: &str, want_mac: &str) -> (bool, String) {
     let ping = ping_ok(ip);
@@ -373,6 +484,14 @@ fn open_topo() -> Result<std::sync::Arc<std::sync::Mutex<Vec<Machine>>>, ServerF
     Ok(topo)
 }
 
+// Pull Fleet Cache From Context
+#[cfg(feature = "ssr")]
+fn open_cache() -> Result<std::sync::Arc<std::sync::Mutex<FleetCache>>, ServerFnError> {
+    let cache = use_context::<std::sync::Arc<std::sync::Mutex<FleetCache>>>()
+        .ok_or_else(|| ServerFnError::new("Fleet Cache Missing from Context"))?;
+    Ok(cache)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +531,18 @@ mod tests {
         assert!(!valid_mac("a:bb:cc:dd:ee:ff")); // 1-char group
         assert!(!valid_mac("aa:bb:cc:dd:ee:gg")); // non-hex
         assert!(!valid_mac("aa-bb-cc-dd-ee-ff")); // wrong separator
+    }
+
+    // The Cache Window Keeps The 10s Poll Refreshing Every Round While Letting
+    // A Second Tab's Burst Share The Same Round
+    #[test]
+    fn cache_freshness_window() {
+        let fs = FleetStatus {
+            now: 100,
+            machines: vec![],
+        };
+        assert!(status_is_fresh(&fs, 107));
+        assert!(!status_is_fresh(&fs, 108));
+        assert!(status_is_fresh(&fs, 50)); // A Skewed Clock Still Counts As Fresh
     }
 }

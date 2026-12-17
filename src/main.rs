@@ -20,6 +20,14 @@ async fn main() {
     // Wrapping Topology In Arc<Mutex> To Pass It Along Multiple Threads
     let topo = Arc::new(Mutex::new(topo));
 
+    // Server-Side Cache Of The Last Probe Round. check_machines Serves It
+    // Instantly And Refreshes It In The Background, So No Browser Ever Waits
+    // On The Slowest Probe.
+    let cache = Arc::new(Mutex::new(daybreak::server::FleetCache::default()));
+
+    // Warm The Cache At Boot So The First Visitor Gets Real Data Right Away
+    daybreak::server::spawn_probe_round(topo.clone(), cache.clone());
+
     // Reading Package Metadata in Cargo.toml
     let conf = get_configuration(None).unwrap();
     let leptos_options = conf.leptos_options;
@@ -64,7 +72,12 @@ async fn main() {
             &leptos_options,
             routes,
             {
-                move || provide_context(topo.clone()) // makes it available to server functions
+                let (t, c) = (topo.clone(), cache.clone());
+                move || {
+                    // Makes Both Available To Server Functions
+                    provide_context(t.clone());
+                    provide_context(c.clone());
+                }
             },
             {
                 let leptos_options = leptos_options.clone();
