@@ -16,18 +16,18 @@ RUN cargo leptos build --release
 FROM alpine:3.24
 RUN apk add --no-cache iputils
 
-# Runs in place, like the systemd setup in the README: topology.json and
-# target/site are resolved relative to the working directory.
-WORKDIR /opt/daybreak
-
-# The shipped .env binds to 127.0.0.1 (safe default for bare metal). Inside a
-# container the port must be reachable from outside, so bind to all interfaces;
-# ENV wins over .env because dotenvy does not override existing variables.
-ENV LEPTOS_SITE_ADDR="0.0.0.0:8080"
-
-COPY --from=build /build/target/release/daybreak /opt/daybreak/daybreak
+# The binary goes on PATH so the bare CMD below resolves via $PATH; the site
+# root is pinned by LEPTOS_SITE_ROOT so the working directory can stay on the
+# data mount, where topology.json is written relative to (the layout the
+# tested compose and systemd setups use). .env is optional in the app and the
+# ENV below binds to all interfaces inside the container.
+COPY --from=build /build/target/release/daybreak /usr/local/bin/daybreak
 COPY --from=build /build/target/site /opt/daybreak/target/site
-COPY --from=build /build/.env.example /opt/daybreak/.env
+
+WORKDIR /data
+
+ENV LEPTOS_SITE_ADDR="0.0.0.0:8080"
+ENV LEPTOS_SITE_ROOT=/opt/daybreak/target/site
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
   CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
